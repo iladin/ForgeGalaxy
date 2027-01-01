@@ -35,14 +35,15 @@ impl Galaxy {
  fn new()->Self {let mut sectors=(0..N).map(|i|Sector{ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{scripts:vec![None;2],programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
  fn step(&mut self){self.tick+=1;
  self.autopilot();
- for s in &mut self.ships {
+ for (ship_id,s) in self.ships.iter_mut().enumerate() {
  let (good,from,to,mining)=match s.order {Order::Idle=>continue,Order::Mine(a,b)=>(Good::Ore,a,b,true),Order::Haul(g,a,b)=>(g,a,b,false)};
  let available=if mining {self.sectors[from].ore}else{self.sectors[from].stock[good as usize]};
  let held=s.cargo.map_or(0,|(_,n)|n);
  if held>=20 || (held>0 && available==0){s.delivering=true;}
+ if available==0 && held==0 && matches!(self.programs[ship_id],Some(Program::Script(_))){s.order=Order::Idle;continue;}
  let target=if s.delivering{to}else{from};
  if s.pos!=target{s.pos=move_to(s.pos,target);continue}
- if s.delivering {if let Some((g,n))=s.cargo.take(){self.sectors[to].stock[g as usize]+=n;}s.delivering=false;}
+ if s.delivering {if let Some((g,n))=s.cargo.take(){self.sectors[to].stock[g as usize]+=n;}s.delivering=false; if matches!(self.programs[ship_id],Some(Program::Script(_))){s.order=Order::Idle;}}
  else {let n=available.min(5).min(20-held);if n>0 {if mining{self.sectors[from].ore-=n;}else{self.sectors[from].stock[good as usize]-=n;}s.cargo=Some((good,held+n));}}
  }
  for s in &mut self.sectors {if let Some(o)=s.owner {for p in [Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market] {for _ in 0..s.plants.iter().filter(|&&x|x==p).count(){match p {Plant::Solar=>s.stock[3]+=8.min(200u64.saturating_sub(s.stock[3])),Plant::Refinery=>{recipe(&mut s.stock,&[(Good::Ore,2),(Good::Energy,1)],Good::Metal,2);},Plant::Assembler=>{recipe(&mut s.stock,&[(Good::Metal,2),(Good::Energy,2)],Good::Parts,1);},Plant::Market=>{if s.stock[2]>5{s.stock[2]-=1;self.credits[o]+=12;}},Plant::Yard=>{}}}}}}
@@ -50,6 +51,7 @@ impl Galaxy {
  fn autopilot(&mut self){
  for (id,s) in self.ships.iter_mut().enumerate(){
  if s.cargo.is_some(){continue}
+ if matches!(self.programs[id],Some(Program::Script(_))) && !matches!(s.order,Order::Idle){continue}
  let distance=|i:usize| (s.pos%5).abs_diff(i%5)+(s.pos/5).abs_diff(i/5);
  let active=match self.programs[id]{Some(Program::Script(i))=>{s.order=Order::Idle;self.scripts[i].as_mut().and_then(|vm|vm.next(&self.sectors))},p=>p};
  match active {
@@ -97,5 +99,9 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.3-dev | help for comm
 #[test] fn invalid_jump(){assert!(Script::parse("jump 1").is_err());}
 #[test] fn conditional(){let g=Galaxy::new();let mut vm=Script::parse("ifstock metal 0 10 2;wait;mine 0").unwrap();assert!(matches!(vm.next(&g.sectors),Some(Program::Mine(0))));}
 #[test] fn rejects_foreign_sector(){let mut g=Galaxy::new();assert!(g.script(0,"mine 24").is_err());}
-#[test] fn scripted_mining(){let mut g=Galaxy::new();g.script(0,"mine 0").unwrap();for _ in 0..100{g.step()}assert!(g.sectors[3].ore<1000);}
+#[test] fn scripted_mining(){let mut g=Galaxy::new();g.script(0,"mine 0").unwrap();for _ in 0..100{g.step()}assert!(g.sectors.iter().enumerate().any(|(i,s)|i!=0 && i!=21 && i%3==0 && s.ore<1000));}
+}
+
+#[cfg(test)] mod mission_tests {use super::*;
+#[test] fn script_completes_trip_before_wait(){let mut g=Galaxy::new();g.sectors[0].plants.clear();g.script(0,"mine 0;wait;jump 1").unwrap();for _ in 0..40{g.step()}assert_eq!(g.sectors[0].stock[0],20);assert!(g.ships[0].cargo.is_none());}
 }
