@@ -16,19 +16,19 @@ impl Class {fn stats(self)->(u64,u64,u64,u64,u64){match self{Self::Freighter=>(1
 #[derive(Clone, Debug)]
 struct Ship { armor:u64, weapon:u64, class: Class, hull:u64, shield:u64, owner:usize, pos:usize, cargo:Option<(Good,u64)>, order:Order, delivering:bool }
 #[derive(Clone, Copy, Debug)]
-enum Program { Mine(usize), Supply(Good,usize,u64), Script(usize) }
+enum Program { Mine(usize), Supply(Good,usize,u64), Engage, Move(usize), Script(usize) }
 #[derive(Clone, Copy, Debug)]
-enum Instruction { Mine(usize), Supply(Good,usize,u64), IfStock(Good,usize,u64,usize), Jump(usize), Wait }
+enum Instruction { Mine(usize), Supply(Good,usize,u64), IfStock(Good,usize,u64,usize), Engage, Move(usize), Jump(usize), Wait }
 #[derive(Clone, Debug)]
 struct Script { code: Vec<Instruction>, pc: usize }
 impl Script {
  fn parse(source:&str)->Result<Self,String>{
  let mut code=Vec::new();
  for line in source.split(';'){let p:Vec<_>=line.split_whitespace().collect();let n=|i:usize|p.get(i).ok_or("missing operand")?.parse::<usize>().map_err(|_|"invalid operand");let good=|i:usize|Good::parse(p.get(i).ok_or("missing good")?).ok_or("invalid good");
- let op=match p.as_slice(){["mine",_]=>Instruction::Mine(n(1)?),["supply",_,_,_]=>Instruction::Supply(good(1)?,n(2)?,n(3)? as u64),["ifstock",_,_,_,_]=>Instruction::IfStock(good(1)?,n(2)?,n(3)? as u64,n(4)?),["jump",_]=>Instruction::Jump(n(1)?),["wait"]=>Instruction::Wait,[]=>continue,_=>return Err("invalid instruction".into())};code.push(op);if code.len()>64{return Err("maximum 64 instructions".into())}}
+ let op=match p.as_slice(){["mine",_]=>Instruction::Mine(n(1)?),["supply",_,_,_]=>Instruction::Supply(good(1)?,n(2)?,n(3)? as u64),["ifstock",_,_,_,_]=>Instruction::IfStock(good(1)?,n(2)?,n(3)? as u64,n(4)?),["jump",_]=>Instruction::Jump(n(1)?),["engage"]=>Instruction::Engage,["move",_]=>Instruction::Move(n(1)?),["wait"]=>Instruction::Wait,[]=>continue,_=>return Err("invalid instruction".into())};code.push(op);if code.len()>64{return Err("maximum 64 instructions".into())}}
  if code.is_empty(){return Err("empty script".into())}for op in &code{match *op{Instruction::Jump(j)|Instruction::IfStock(_,_,_,j) if j>=code.len()=>return Err("invalid jump target".into()),_=>{}}}Ok(Self{code,pc:0})
  }
- fn next(&mut self,sectors:&[Sector])->Option<Program>{for _ in 0..32{let op=self.code[self.pc];self.pc=(self.pc+1)%self.code.len();match op{Instruction::Mine(h)=>return Some(Program::Mine(h)),Instruction::Supply(g,h,n)=>return Some(Program::Supply(g,h,n)),Instruction::Wait=>return None,Instruction::Jump(j)=>self.pc=j,Instruction::IfStock(g,h,n,j)=>{if sectors.get(h).is_some_and(|s|s.stock[g as usize]<n){self.pc=j;}}}}None}
+ fn next(&mut self,sectors:&[Sector])->Option<Program>{for _ in 0..32{let op=self.code[self.pc];self.pc=(self.pc+1)%self.code.len();match op{Instruction::Mine(h)=>return Some(Program::Mine(h)),Instruction::Supply(g,h,n)=>return Some(Program::Supply(g,h,n)),Instruction::Engage=>return Some(Program::Engage),Instruction::Move(p)=>return Some(Program::Move(p)),Instruction::Wait=>return None,Instruction::Jump(j)=>self.pc=j,Instruction::IfStock(g,h,n,j)=>{if sectors.get(h).is_some_and(|s|s.stock[g as usize]<n){self.pc=j;}}}}None}
 }
 struct Galaxy { fleets: Vec<Vec<usize>>, scripts: Vec<Option<Script>>, programs: Vec<Option<Program>>, sectors:Vec<Sector>, ships:Vec<Ship>, credits:[u64;2], tick:u64 }
 fn ship(owner:usize,pos:usize,order:Order)->Ship { Ship{armor:0,weapon:0,class:Class::Freighter,hull:100,shield:20,owner,pos,cargo:None,order,delivering:false} }
@@ -72,6 +72,7 @@ impl Galaxy {
  for (i,s) in self.ships.iter_mut().enumerate(){if s.hull==0{continue}let hit=damage[i];if hit==0{s.shield=(s.shield+2).min(s.class.stats().1);}else{let absorbed=s.shield.min(hit);s.shield-=absorbed;s.hull=s.hull.saturating_sub((hit-absorbed).saturating_sub(s.armor));if s.hull==0{s.cargo=None;s.order=Order::Idle;s.delivering=false;self.programs[i]=None;self.scripts[i]=None;}}}
  }
  fn autopilot(&mut self){
+ let snapshot=self.ships.clone();
  for (id,s) in self.ships.iter_mut().enumerate(){
  if s.hull==0 || s.cargo.is_some(){continue}
  if matches!(self.programs[id],Some(Program::Script(_))) && !matches!(s.order,Order::Idle){continue}
@@ -87,16 +88,16 @@ impl Galaxy {
  self.sectors.iter().enumerate().filter(|(i,x)|*i!=home && x.owner==Some(s.owner) && x.stock[g as usize]>=20).min_by_key(|(i,_)|distance(*i)).map(|(i,_)|i)
  }else{None};
  s.order=target.map_or(Order::Idle,|i|Order::Haul(g,i,home));s.delivering=false;
- },Some(Program::Script(_))|None=>{}
+ },Some(Program::Engage)=>{if s.class.stats().2>0{s.order=snapshot.iter().enumerate().filter(|(_,e)|e.owner!=s.owner&&e.hull>0).min_by_key(|(_,e)|distance(e.pos)).map_or(Order::Idle,|(i,_)|Order::Attack(i));}},Some(Program::Move(p))=>s.order=Order::Move(p),Some(Program::Script(_))|None=>{}
  }
  }}
  fn auto(&mut self,id:usize,home:usize)->Result<(),String>{self.program(id,Program::Mine(home))}
  fn program(&mut self,id:usize,p:Program)->Result<(),String>{
- let home=match p{Program::Mine(h)|Program::Supply(_,h,_)=>h,Program::Script(_)=>return Err("use script command".into())};
+ let home=match p{Program::Mine(h)|Program::Supply(_,h,_)=>h,Program::Script(_)|Program::Engage|Program::Move(_)=>return Err("use script command".into())};
  if !self.owned(home){return Err("home must be owned".into())}
  self.order(id,Order::Idle)?;self.programs[id]=Some(p);Ok(())
  }
- fn script(&mut self,id:usize,source:&str)->Result<(),String>{let vm=Script::parse(source)?;for op in &vm.code{match *op{Instruction::Mine(h)|Instruction::Supply(_,h,_)|Instruction::IfStock(_,h,_,_) if !self.owned(h)=>return Err("script sectors must be owned".into()),_=>{}}}self.order(id,Order::Idle)?;self.scripts[id]=Some(vm);self.programs[id]=Some(Program::Script(id));Ok(())}
+ fn script(&mut self,id:usize,source:&str)->Result<(),String>{let vm=Script::parse(source)?;for op in &vm.code{match *op{Instruction::Move(p) if p>=N=>return Err("invalid sector".into()),Instruction::Engage if !self.ships.get(id).is_some_and(|s|s.class.stats().2>0)=>return Err("engage requires armed ship".into()),Instruction::Mine(h)|Instruction::Supply(_,h,_)|Instruction::IfStock(_,h,_,_) if !self.owned(h)=>return Err("script sectors must be owned".into()),_=>{}}}self.order(id,Order::Idle)?;self.scripts[id]=Some(vm);self.programs[id]=Some(Program::Script(id));Ok(())}
  fn owned(&self,p:usize)->bool{self.sectors.get(p).and_then(|s|s.owner)==Some(0)}
  fn order(&mut self,id:usize,order:Order)->Result<(),String>{match order {Order::Mine(a,b) if a<N && a!=b && self.owned(b)=>{},Order::Haul(_,a,b) if a!=b && self.owned(a)&&self.owned(b)=>{},Order::Move(t) if t<N=>{},Order::Attack(t) if self.ships.get(t).is_some_and(|s|s.owner!=0 && s.hull>0)=>{},Order::Idle=>{},_=>return Err("invalid route or ownership".into())}let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.owner!=0 || s.hull==0{return Err("not your active ship".into())}if matches!(order,Order::Attack(_)) && s.class.stats().2==0{return Err("ship is unarmed".into())}if s.cargo.is_some(){return Err("unload cargo first at an owned sector".into())}s.order=order;s.delivering=false;self.programs[id]=None;self.scripts[id]=None;Ok(())}
  fn unload(&mut self,id:usize)->Result<(),String>{let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.hull==0||s.owner!=0||self.sectors[s.pos].owner!=Some(0){return Err("must be your ship at your sector".into())}if let Some((g,n))=s.cargo.take(){self.sectors[s.pos].stock[g as usize]+=n;}s.delivering=false;s.order=Order::Idle;self.programs[id]=None;self.scripts[id]=None;Ok(())}
@@ -157,4 +158,10 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.4-dev | help for comm
 #[cfg(test)] mod upgrade_tests {use super::*;
 #[test] fn armor_reduces_hull_damage(){let mut g=Galaxy::new();g.upgrade(0,"armor").unwrap();g.ships[0].shield=0;g.ships[1].class=Class::Fighter;g.ships[1].pos=0;g.combat();assert_eq!(g.ships[0].hull,90);}
 #[test] fn weapon_upgrade_cost_and_limit(){let mut g=Galaxy::new();g.buy_class(0,Class::Fighter).unwrap();g.sectors[0].stock[2]=12;g.credits[0]=120;for _ in 0..3{g.upgrade(2,"weapon").unwrap()}assert_eq!(g.ships[2].weapon,6);assert!(g.upgrade(2,"weapon").is_err());assert_eq!(g.credits[0],30);}
+}
+
+#[cfg(test)] mod combat_script_tests {use super::*;
+#[test] fn engage_selects_enemy(){let mut g=Galaxy::new();g.buy_class(0,Class::Fighter).unwrap();g.script(2,"engage;wait").unwrap();g.autopilot();assert!(matches!(g.ships[2].order,Order::Attack(1)));}
+#[test] fn script_move_completes(){let mut g=Galaxy::new();g.script(0,"move 4;wait;jump 1").unwrap();for _ in 0..10{g.step()}assert_eq!(g.ships[0].pos,4);assert!(matches!(g.ships[0].order,Order::Idle));}
+#[test] fn rejects_invalid_combat_script(){let mut g=Galaxy::new();assert!(g.script(0,"engage").is_err());assert!(g.script(0,"move 25").is_err());}
 }
