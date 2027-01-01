@@ -41,6 +41,11 @@ jobs:
             page.on('pageerror', error => errors.push(error.message));
             await page.goto('http://localhost:8765');
             await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 0'));
+            await page.locator('#tradeGood').selectOption('ore');
+            await page.locator('#policyLow').fill('2');
+            await page.locator('#policyHigh').fill('20');
+            await page.locator('#policySet').click();
+            if (!(await page.locator('#activePolicies').textContent()).includes('Ore: Buy below 2 · Sell above 20')) throw Error('policy display mismatch');
             await page.locator('#presetMine').click();
             await page.locator('#deployProgram').click();
             if ((await page.locator('#programResult').textContent()) !== 'OK') throw Error('program deployment failed');
@@ -50,6 +55,9 @@ jobs:
             await page.reload();
             await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 10 ·'));
             if (before !== await page.locator('#stats').textContent()) throw Error('save replay mismatch');
+            if (!(await page.locator('#activePolicies').textContent()).includes('Ore: Buy below 2 · Sell above 20')) throw Error('policy replay mismatch');
+            await page.locator('#policyOff').click();
+            if (!(await page.locator('#activePolicies').textContent()).includes('Ore: No automatic trade policy')) throw Error('policy disable mismatch');
             await page.locator('#zoomIn').click();
             await page.locator('#centerMap').click();
             await page.locator('#stars').click({position:{x:100,y:100}});
