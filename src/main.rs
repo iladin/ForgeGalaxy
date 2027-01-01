@@ -173,3 +173,15 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.4-dev | help for comm
 #[test] fn wedge_requires_cohesion(){let mut g=Galaxy::new();g.buy_class(0,Class::Fighter).unwrap();g.credits[0]=100;g.sectors[0].stock[2]=10;g.buy_class(0,Class::Fighter).unwrap();g.fleet_create(&[2,3]).unwrap();g.formation(0,"wedge").unwrap();g.ships[1].pos=0;g.combat();assert_eq!(g.ships[1].hull,92);}
 #[test] fn invalid_formation(){let mut g=Galaxy::new();g.fleet_create(&[0]).unwrap();assert!(g.formation(0,"bad").is_err());assert_eq!(g.formations[0],Formation::Line);}
 }
+
+#[cfg(target_arch="wasm32")]
+mod browser {
+ use super::*;
+ use std::cell::RefCell;
+ thread_local! {static GAME:RefCell<Galaxy>=RefCell::new(Galaxy::new());static INPUT:RefCell<[u8;8192]>=const{RefCell::new([0;8192])};static OUTPUT:RefCell<String>=const{RefCell::new(String::new())};}
+ #[no_mangle] pub extern "C" fn input_ptr()->*mut u8{INPUT.with(|b|b.borrow_mut().as_mut_ptr())}
+ #[no_mangle] pub extern "C" fn output_ptr()->*const u8{OUTPUT.with(|b|b.borrow().as_ptr())}
+ #[no_mangle] pub extern "C" fn output_len()->usize{OUTPUT.with(|b|b.borrow().len())}
+ #[no_mangle] pub extern "C" fn run_command(len:usize){let result=INPUT.with(|b|{let b=b.borrow();let line=std::str::from_utf8(&b[..len.min(8192)]).unwrap_or("");GAME.with(|g|command(&mut g.borrow_mut(),&line.split_whitespace().collect::<Vec<_>>()))});OUTPUT.with(|b|*b.borrow_mut()=result.err().unwrap_or_else(||"OK".into()));}
+ #[no_mangle] pub extern "C" fn state(){GAME.with(|g|{let g=g.borrow();let sectors=g.sectors.iter().map(|s|format!("[{},{},{},{},{},{},{}]",s.owner.map_or(-1,|o|o as i32),s.ore,s.defense,s.stock[0],s.stock[1],s.stock[2],s.stock[3])).collect::<Vec<_>>().join(",");let ships=g.ships.iter().enumerate().map(|(i,s)|format!("[{},{},{},{},{},\"{:?}\",\"{:?}\"]",i,s.owner,s.pos,s.hull,s.shield,s.class,s.order)).collect::<Vec<_>>().join(",");OUTPUT.with(|b|*b.borrow_mut()=format!("{{\"tick\":{},\"credits\":{},\"rival\":{},\"sectors\":[{}],\"ships\":[{}]}}",g.tick,g.credits[0],g.credits[1],sectors,ships));});}
+}
