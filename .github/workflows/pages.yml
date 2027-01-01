@@ -25,6 +25,42 @@ jobs:
       - name: Smoke test WebAssembly
         run: |
           node --input-type=module -e 'import fs from "node:fs"; const {instance}=await WebAssembly.instantiate(fs.readFileSync("web/forgegalaxy.wasm"),{}); const e=instance.exports; e.state(); const read=()=>new TextDecoder().decode(new Uint8Array(e.memory.buffer,e.output_ptr(),e.output_len())); if(JSON.parse(read()).tick!==0)throw Error("initial state"); const b=new TextEncoder().encode("tick 10");new Uint8Array(e.memory.buffer,e.input_ptr(),b.length).set(b);e.run_command(b.length);if(read()!=="OK")throw Error(read());e.state();if(JSON.parse(read()).tick!==10)throw Error("tick failed");'
+      - name: Browser gameplay regression
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium
+          python3 -m http.server 8765 --directory web > /tmp/forgegalaxy-http.log 2>&1 &
+          node --input-type=module <<'JS'
+          import { chromium } from 'playwright';
+          const browser = await chromium.launch({headless:true});
+          try {
+            const page = await browser.newPage();
+            const errors = [];
+            page.on('pageerror', error => errors.push(error.message));
+            await page.goto('http://localhost:8765');
+            await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 0'));
+            await page.locator('#presetMine').click();
+            await page.locator('#deployProgram').click();
+            if ((await page.locator('#programResult').textContent()) !== 'OK') throw Error('program deployment failed');
+            await page.locator('#ten').click();
+            await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 10 ·'));
+            const before = await page.locator('#stats').textContent();
+            await page.reload();
+            await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 10 ·'));
+            if (before !== await page.locator('#stats').textContent()) throw Error('save replay mismatch');
+            await page.locator('#zoomIn').click();
+            await page.locator('#centerMap').click();
+            await page.locator('#stars').click({position:{x:100,y:100}});
+            await page.screenshot({path:'/tmp/forgegalaxy.png',fullPage:true});
+            if(errors.length) throw Error(errors.join('\n'));
+          } finally { await browser.close(); }
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-screenshot
+          path: /tmp/forgegalaxy.png
+          if-no-files-found: ignore
       - uses: actions/configure-pages@v5
         with:
           enablement: true
