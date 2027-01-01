@@ -37,6 +37,7 @@ fn recipe(stock:&mut [u64;4], inputs:&[(Good,u64)], output:Good, amount:u64)->bo
 impl Galaxy {
  fn new()->Self {let mut sectors=(0..N).map(|i|Sector{defense:0,ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{fleets:vec![],scripts:vec![None;2],programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
  fn step(&mut self){self.tick+=1;
+ self.rival_ai();
  self.autopilot();
  self.combat();
  for (ship_id,s) in self.ships.iter_mut().enumerate() {
@@ -52,6 +53,12 @@ impl Galaxy {
  else {let n=available.min(5).min(20-held);if n>0 {if mining{self.sectors[from].ore-=n;}else{self.sectors[from].stock[good as usize]-=n;}s.cargo=Some((good,held+n));}}
  }
  for s in &mut self.sectors {if let Some(o)=s.owner {for p in [Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market] {for _ in 0..s.plants.iter().filter(|&&x|x==p).count(){match p {Plant::Solar=>s.stock[3]+=8.min(200u64.saturating_sub(s.stock[3])),Plant::Refinery=>{recipe(&mut s.stock,&[(Good::Ore,2),(Good::Energy,1)],Good::Metal,2);},Plant::Assembler=>{recipe(&mut s.stock,&[(Good::Metal,2),(Good::Energy,2)],Good::Parts,1);},Plant::Market=>{if s.stock[2]>5{s.stock[2]-=1;self.credits[o]+=12;}},Plant::Yard=>{}}}}}}
+ }
+ fn rival_ai(&mut self){
+ if self.tick%20!=0{return}
+ let home=self.sectors.iter().position(|s|s.owner==Some(1)&&s.plants.contains(&Plant::Yard));
+ if let Some(p)=home{let (hull,shield,_,cost,parts)=Class::Fighter.stats();let count=self.ships.iter().filter(|s|s.owner==1&&s.hull>0&&s.class==Class::Fighter).count();if count<3&&self.credits[1]>=cost+50&&self.sectors[p].stock[2]>=parts{self.credits[1]-=cost;self.sectors[p].stock[2]-=parts;let mut s=ship(1,p,Order::Idle);s.class=Class::Fighter;s.hull=hull;s.shield=shield;self.ships.push(s);self.programs.push(None);self.scripts.push(None);}}
+ let snapshot=self.ships.clone();for s in &mut self.ships{if s.owner!=1||s.hull==0||s.class.stats().2==0{continue}let target=snapshot.iter().enumerate().filter(|(_,e)|e.owner==0&&e.hull>0&&e.class.stats().2>0).min_by_key(|(_,e)|(s.pos%5).abs_diff(e.pos%5)+(s.pos/5).abs_diff(e.pos/5)).map(|(i,_)|i);s.order=target.map_or_else(||home.map_or(Order::Idle,Order::Move),Order::Attack);}
  }
  fn fortify(&mut self,p:usize)->Result<(),String>{if !self.owned(p)||self.credits[0]<40||self.sectors[p].stock[2]<5{return Err("need owned sector, 40 credits and 5 parts".into())}self.credits[0]-=40;self.sectors[p].stock[2]-=5;self.sectors[p].defense+=50;Ok(())}
  fn capture(&mut self,p:usize)->Result<(),String>{let sector=self.sectors.get(p).ok_or("invalid sector")?;if sector.owner!=Some(1){return Err("not rival territory".into())}if sector.defense>0||self.ships.iter().any(|s|s.pos==p&&s.owner==1&&s.hull>0){return Err("sector defended".into())}if !self.ships.iter().any(|s|s.pos==p&&s.owner==0&&s.hull>0&&s.class.stats().2>0){return Err("need armed ship in sector".into())}self.sectors[p].owner=Some(0);for (i,s) in self.ships.iter_mut().enumerate(){if s.owner==1 && matches!(s.order,Order::Mine(_,h)|Order::Haul(_,_,h) if h==p){s.order=Order::Idle;self.programs[i]=None;self.scripts[i]=None;}}Ok(())}
@@ -139,4 +146,9 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.4-dev | help for comm
 #[cfg(test)] mod territory_tests {use super::*;
 #[test] fn capture_requires_control(){let mut g=Galaxy::new();g.buy_class(0,Class::Fighter).unwrap();assert!(g.capture(24).is_err());g.ships[2].pos=24;assert!(g.capture(24).is_err());g.ships[1].hull=0;g.sectors[24].defense=12;assert!(g.capture(24).is_err());g.combat();assert_eq!(g.sectors[24].defense,0);g.capture(24).unwrap();assert!(g.owned(24));}
 #[test] fn fortification_cost(){let mut g=Galaxy::new();g.fortify(0).unwrap();assert_eq!(g.sectors[0].defense,50);assert_eq!(g.credits[0],60);assert_eq!(g.sectors[0].stock[2],5);}
+}
+
+#[cfg(test)] mod rival_tests {use super::*;
+#[test] fn rival_builds_and_targets(){let mut g=Galaxy::new();g.buy_class(0,Class::Fighter).unwrap();g.credits[1]=200;g.sectors[24].stock[2]=20;g.tick=20;g.rival_ai();assert_eq!(g.ships.len(),4);assert_eq!(g.ships[3].owner,1);assert!(matches!(g.ships[3].order,Order::Attack(2)));assert_eq!(g.credits[1],130);assert_eq!(g.sectors[24].stock[2],12);}
+#[test] fn rival_respects_budget(){let mut g=Galaxy::new();g.tick=20;g.rival_ai();assert_eq!(g.ships.len(),2);}
 }
