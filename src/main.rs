@@ -117,7 +117,7 @@ impl Galaxy {
  fn automated_market(&mut self){
  for p in 0..self.sectors.len(){if !self.owned(p)||!self.sectors[p].plants.contains(&Plant::Market){continue}
  for (i,good) in [Good::Ore,Good::Metal,Good::Parts,Good::Energy].into_iter().enumerate(){
- if let Some((low,high))=self.sectors[p].policies[i]{let stock=self.sectors[p].stock[i];let price=if i==2{self.market_price}else{self.commodity_prices[i]};
+ if let Some((low,high))=self.sectors[p].policies[i]{let stock=self.sectors[p].stock[i];let price=self.local_price(p,good);
  if stock<low{if self.ships.iter().any(|s|s.owner==0&&s.hull>0&&matches!(s.order,Order::Haul(g,_,t) if g==good&&t==p)){continue}let n=(low-stock).min(5).min(self.credits[0].saturating_sub(50)/price);if n>0{let _=self.trade(p,good,n,"buy");}}
  else if stock>high{if self.ships.iter().any(|s|s.owner==0&&s.hull>0&&matches!(s.order,Order::Haul(g,f,_) if g==good&&f==p)){continue}let n=(stock-high).min(5);let _=self.trade(p,good,n,"sell");}
  }}}
@@ -125,7 +125,7 @@ impl Galaxy {
  fn local_price(&self,p:usize,good:Good)->u64{let i=good as usize;let base=if i==2{self.market_price}else{self.commodity_prices[i]};let stock=self.sectors[p].stock[i];let Some((low,high))=self.sectors[p].policies[i] else{return base};if stock<low{(base+2).min([6,12,24,4][i])}else if stock>high{base.saturating_sub(2).max([1,2,4,1][i])}else{base}}
  fn trade(&mut self,p:usize,good:Good,n:u64,side:&str)->Result<(),String>{
  if !self.owned(p)||!self.sectors[p].plants.contains(&Plant::Market)||n==0||n>10000{return Err("need owned market and amount 1..10000".into())}
- let i=good as usize;let price=if i==2{self.market_price}else{self.commodity_prices[i]};let cost=price*n;
+ let i=good as usize;let price=self.local_price(p,good);let cost=price*n;
  match side {"buy"=>{if self.credits[0]<cost{return Err("insufficient credits".into())}let stock=self.sectors[p].stock[i].checked_add(n).ok_or("stock overflow")?;self.credits[0]-=cost;self.sectors[p].stock[i]=stock;},"sell"=>{if self.sectors[p].stock[i]<n{return Err("insufficient stock".into())}let credits=self.credits[0].checked_add(cost).ok_or("credit overflow")?;self.sectors[p].stock[i]-=n;self.credits[0]=credits;},_=>return Err("trade requires buy or sell".into())}
  let lo=[1,2,4,1][i];let hi=[6,12,24,4][i];let next=if side=="buy"{(price+1).min(hi)}else{price.saturating_sub(1).max(lo)};if i==2{self.market_price=next;}else{self.commodity_prices[i]=next;}Ok(())
  }
@@ -226,10 +226,12 @@ mod browser {
 }
 
 #[cfg(test)] mod industrial_policy_tests {use super::*;
-#[test] fn replenishes_and_exports(){let mut g=Galaxy::new();command(&mut g,&["policy","0","ore","10","20"]).unwrap();g.automated_market();assert_eq!(g.sectors[0].stock[0],5);assert_eq!(g.credits[0],85);g.sectors[0].stock[0]=30;g.automated_market();assert_eq!(g.sectors[0].stock[0],25);assert_eq!(g.credits[0],105);}
+#[test] fn replenishes_and_exports(){let mut g=Galaxy::new();command(&mut g,&["policy","0","ore","10","20"]).unwrap();g.automated_market();assert_eq!(g.sectors[0].stock[0],5);assert_eq!(g.credits[0],75);g.sectors[0].stock[0]=30;g.automated_market();assert_eq!(g.sectors[0].stock[0],25);assert_eq!(g.credits[0],85);}
 #[test] fn protects_cash_and_rejects_invalid_policy(){let mut g=Galaxy::new();assert!(command(&mut g,&["policy","24","ore","10","20"]).is_err());assert!(command(&mut g,&["policy","0","ore","20","10"]).is_err());command(&mut g,&["policy","0","parts","10","20"]).unwrap();g.sectors[0].stock[2]=0;g.credits[0]=60;g.automated_market();assert_eq!(g.credits[0],60);command(&mut g,&["policy","0","parts","off"]).unwrap();assert!(g.sectors[0].policies[2].is_none());}
 }
 
 #[cfg(test)] mod network_tests {use super::*;#[test] fn dispatches_surplus_and_preserves_reserve(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].plants.clear();g.sectors[1].plants.clear();g.sectors[0].stock[1]=30;command(&mut g,&["policy","0","metal","10","25"]).unwrap();command(&mut g,&["policy","1","metal","10","20"]).unwrap();command(&mut g,&["network","0"]).unwrap();for _ in 0..8{g.step();}assert_eq!(g.sectors[0].stock[1],25);assert_eq!(g.sectors[1].stock[1],5);assert_eq!(g.delivered,[0,5,0,0]);}}
 
-#[cfg(test)] mod regional_quote_tests {use super::*;#[test] fn quotes_reflect_local_shortage_and_surplus(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].policies[1]=Some((10,20));g.sectors[1].policies[1]=Some((10,20));g.sectors[1].stock[1]=30;assert_eq!(g.local_price(0,Good::Metal),8);assert_eq!(g.local_price(1,Good::Metal),4);assert_eq!(g.commodity_prices[1],6);}}
+#[cfg(test)] mod regional_quote_tests {use super::*;#[test] fn quotes_reflect_local_shortage_and_surplus(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].policies[1]=Some((10,20));g.sectors[1].policies[1]=Some((10,20));g.sectors[1].stock[1]=30;assert_eq!(g.local_price(0,Good::Metal),8);assert_eq!(g.local_price(1,Good::Metal),4);assert_eq!(g.commodity_prices[1],6);}
+#[test] fn regional_transactions_use_quote(){let mut g=Galaxy::new();g.sectors[0].policies[1]=Some((10,20));g.trade(0,Good::Metal,2,"buy").unwrap();assert_eq!(g.credits[0],84);assert_eq!(g.sectors[0].stock[1],2);}}
+
