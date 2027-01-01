@@ -13,13 +13,26 @@ enum Order { Mine(usize,usize), Haul(Good,usize,usize), Idle }
 #[derive(Clone, Debug)]
 struct Ship { owner:usize, pos:usize, cargo:Option<(Good,u64)>, order:Order, delivering:bool }
 #[derive(Clone, Copy, Debug)]
-enum Program { Mine(usize), Supply(Good,usize,u64) }
-struct Galaxy { programs: Vec<Option<Program>>, sectors:Vec<Sector>, ships:Vec<Ship>, credits:[u64;2], tick:u64 }
+enum Program { Mine(usize), Supply(Good,usize,u64), Script(usize) }
+#[derive(Clone, Copy, Debug)]
+enum Instruction { Mine(usize), Supply(Good,usize,u64), IfStock(Good,usize,u64,usize), Jump(usize), Wait }
+#[derive(Clone, Debug)]
+struct Script { code: Vec<Instruction>, pc: usize }
+impl Script {
+ fn parse(source:&str)->Result<Self,String>{
+ let mut code=Vec::new();
+ for line in source.split(';'){let p:Vec<_>=line.split_whitespace().collect();let n=|i:usize|p.get(i).ok_or("missing operand")?.parse::<usize>().map_err(|_|"invalid operand");let good=|i:usize|Good::parse(p.get(i).ok_or("missing good")?).ok_or("invalid good");
+ let op=match p.as_slice(){["mine",_]=>Instruction::Mine(n(1)?),["supply",_,_,_]=>Instruction::Supply(good(1)?,n(2)?,n(3)? as u64),["ifstock",_,_,_,_]=>Instruction::IfStock(good(1)?,n(2)?,n(3)? as u64,n(4)?),["jump",_]=>Instruction::Jump(n(1)?),["wait"]=>Instruction::Wait,[]=>continue,_=>return Err("invalid instruction".into())};code.push(op);if code.len()>64{return Err("maximum 64 instructions".into())}}
+ if code.is_empty(){return Err("empty script".into())}for op in &code{match *op{Instruction::Jump(j)|Instruction::IfStock(_,_,_,j) if j>=code.len()=>return Err("invalid jump target".into()),_=>{}}}Ok(Self{code,pc:0})
+ }
+ fn next(&mut self,sectors:&[Sector])->Option<Program>{for _ in 0..32{let op=self.code[self.pc];self.pc=(self.pc+1)%self.code.len();match op{Instruction::Mine(h)=>return Some(Program::Mine(h)),Instruction::Supply(g,h,n)=>return Some(Program::Supply(g,h,n)),Instruction::Wait=>return None,Instruction::Jump(j)=>self.pc=j,Instruction::IfStock(g,h,n,j)=>{if sectors.get(h).is_some_and(|s|s.stock[g as usize]<n){self.pc=j;}}}}None}
+}
+struct Galaxy { scripts: Vec<Option<Script>>, programs: Vec<Option<Program>>, sectors:Vec<Sector>, ships:Vec<Ship>, credits:[u64;2], tick:u64 }
 fn ship(owner:usize,pos:usize,order:Order)->Ship { Ship{owner,pos,cargo:None,order,delivering:false} }
 fn move_to(pos:usize,target:usize)->usize {if pos%5<target%5 {pos+1} else if pos%5>target%5 {pos-1} else if pos/5<target/5 {pos+5} else if pos/5>target/5 {pos-5} else {pos}}
 fn recipe(stock:&mut [u64;4], inputs:&[(Good,u64)], output:Good, amount:u64)->bool {if inputs.iter().any(|&(g,n)|stock[g as usize]<n){return false} for &(g,n) in inputs {stock[g as usize]-=n;} stock[output as usize]+=amount;true}
 impl Galaxy {
- fn new()->Self {let mut sectors=(0..N).map(|i|Sector{ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
+ fn new()->Self {let mut sectors=(0..N).map(|i|Sector{ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{scripts:vec![None;2],programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
  fn step(&mut self){self.tick+=1;
  self.autopilot();
  for s in &mut self.ships {
@@ -38,7 +51,8 @@ impl Galaxy {
  for (id,s) in self.ships.iter_mut().enumerate(){
  if s.cargo.is_some(){continue}
  let distance=|i:usize| (s.pos%5).abs_diff(i%5)+(s.pos/5).abs_diff(i/5);
- match self.programs[id] {
+ let active=match self.programs[id]{Some(Program::Script(i))=>{s.order=Order::Idle;self.scripts[i].as_mut().and_then(|vm|vm.next(&self.sectors))},p=>p};
+ match active {
  Some(Program::Mine(home))=>{
  let target=self.sectors.iter().enumerate().filter(|(i,x)|*i!=home && x.ore>0 && x.owner!=Some(1)).min_by_key(|(i,_)|distance(*i)).map(|(i,_)|i);
  s.order=target.map_or(Order::Idle,|i|Order::Mine(i,home));s.delivering=false;
@@ -48,25 +62,26 @@ impl Galaxy {
  self.sectors.iter().enumerate().filter(|(i,x)|*i!=home && x.owner==Some(s.owner) && x.stock[g as usize]>=20).min_by_key(|(i,_)|distance(*i)).map(|(i,_)|i)
  }else{None};
  s.order=target.map_or(Order::Idle,|i|Order::Haul(g,i,home));s.delivering=false;
- },None=>{}
+ },Some(Program::Script(_))|None=>{}
  }
  }}
  fn auto(&mut self,id:usize,home:usize)->Result<(),String>{self.program(id,Program::Mine(home))}
  fn program(&mut self,id:usize,p:Program)->Result<(),String>{
- let home=match p{Program::Mine(h)|Program::Supply(_,h,_)=>h};
+ let home=match p{Program::Mine(h)|Program::Supply(_,h,_)=>h,Program::Script(_)=>return Err("use script command".into())};
  if !self.owned(home){return Err("home must be owned".into())}
  self.order(id,Order::Idle)?;self.programs[id]=Some(p);Ok(())
  }
+ fn script(&mut self,id:usize,source:&str)->Result<(),String>{let vm=Script::parse(source)?;for op in &vm.code{match *op{Instruction::Mine(h)|Instruction::Supply(_,h,_)|Instruction::IfStock(_,h,_,_) if !self.owned(h)=>return Err("script sectors must be owned".into()),_=>{}}}self.order(id,Order::Idle)?;self.scripts[id]=Some(vm);self.programs[id]=Some(Program::Script(id));Ok(())}
  fn owned(&self,p:usize)->bool{self.sectors.get(p).and_then(|s|s.owner)==Some(0)}
- fn order(&mut self,id:usize,order:Order)->Result<(),String>{match order {Order::Mine(a,b) if a<N && a!=b && self.owned(b)=>{},Order::Haul(_,a,b) if a!=b && self.owned(a)&&self.owned(b)=>{},Order::Idle=>{},_=>return Err("invalid route or ownership".into())}let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.owner!=0{return Err("not your ship".into())}if s.cargo.is_some(){return Err("unload cargo first at an owned sector".into())}s.order=order;s.delivering=false;self.programs[id]=None;Ok(())}
- fn unload(&mut self,id:usize)->Result<(),String>{let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.owner!=0||self.sectors[s.pos].owner!=Some(0){return Err("must be your ship at your sector".into())}if let Some((g,n))=s.cargo.take(){self.sectors[s.pos].stock[g as usize]+=n;}s.delivering=false;s.order=Order::Idle;self.programs[id]=None;Ok(())}
+ fn order(&mut self,id:usize,order:Order)->Result<(),String>{match order {Order::Mine(a,b) if a<N && a!=b && self.owned(b)=>{},Order::Haul(_,a,b) if a!=b && self.owned(a)&&self.owned(b)=>{},Order::Idle=>{},_=>return Err("invalid route or ownership".into())}let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.owner!=0{return Err("not your ship".into())}if s.cargo.is_some(){return Err("unload cargo first at an owned sector".into())}s.order=order;s.delivering=false;self.programs[id]=None;self.scripts[id]=None;Ok(())}
+ fn unload(&mut self,id:usize)->Result<(),String>{let s=self.ships.get_mut(id).ok_or("unknown ship")?;if s.owner!=0||self.sectors[s.pos].owner!=Some(0){return Err("must be your ship at your sector".into())}if let Some((g,n))=s.cargo.take(){self.sectors[s.pos].stock[g as usize]+=n;}s.delivering=false;s.order=Order::Idle;self.programs[id]=None;self.scripts[id]=None;Ok(())}
  fn build(&mut self,p:usize)->Result<(),String>{let s=self.sectors.get_mut(p).ok_or("invalid sector")?;if s.owner.is_some()||self.credits[0]<80{return Err("occupied or need 80 credits".into())}self.credits[0]-=80;s.owner=Some(0);s.plants.push(Plant::Solar);Ok(())}
  fn install(&mut self,p:usize,plant:Plant)->Result<(),String>{if !self.owned(p)||self.credits[0]<30{return Err("need owned sector and 30 credits".into())}self.credits[0]-=30;self.sectors[p].plants.push(plant);Ok(())}
- fn buy(&mut self,p:usize)->Result<(),String>{if !self.owned(p)||self.credits[0]<50||!self.sectors[p].plants.contains(&Plant::Yard)||self.sectors[p].stock[2]<5{return Err("need owned yard, 50 credits and 5 parts".into())}self.credits[0]-=50;self.sectors[p].stock[2]-=5;self.ships.push(ship(0,p,Order::Idle));self.programs.push(None);Ok(())}
+ fn buy(&mut self,p:usize)->Result<(),String>{if !self.owned(p)||self.credits[0]<50||!self.sectors[p].plants.contains(&Plant::Yard)||self.sectors[p].stock[2]<5{return Err("need owned yard, 50 credits and 5 parts".into())}self.credits[0]-=50;self.sectors[p].stock[2]-=5;self.ships.push(ship(0,p,Order::Idle));self.programs.push(None);self.scripts.push(None);Ok(())}
  fn show(&self){println!("Tick {} | Credits {} | Rival {}",self.tick,self.credits[0],self.credits[1]);for (i,s) in self.sectors.iter().enumerate(){let c=match s.owner{Some(0)=>'F',Some(1)=>'R',_ if s.ore>0=>'o',_=>'.'};print!("{i:02}{c} ");if i%5==4{println!();}}for(i,s)in self.ships.iter().enumerate(){println!("Ship {i}: faction {} sector {} cargo {:?} {:?}",s.owner,s.pos,s.cargo,s.order);}}
  fn inspect(&self,p:usize)->Result<(),String>{let s=self.sectors.get(p).ok_or("invalid sector")?;println!("Sector {p}: owner {:?}, deposit {}, ore {}, metal {}, parts {}, energy {}, plants {:?}",s.owner,s.ore,s.stock[0],s.stock[1],s.stock[2],s.stock[3],s.plants);Ok(())}
 }
-fn command(g:&mut Galaxy,p:&[&str])->Result<(),String>{let num=|i:usize|p.get(i).ok_or("missing argument".to_string())?.parse::<usize>().map_err(|_|"invalid number".to_string());match p { ["map"]=>g.show(),["auto",_,_]=>g.auto(num(1)?,num(2)?)?,["supply",_,good,_,_]=>g.program(num(1)?,Program::Supply(Good::parse(good).ok_or("unknown good")?,num(3)?,num(4)? as u64))?,["program",_]=>println!("{:?}",g.programs.get(num(1)?).ok_or("unknown ship")?),["inspect",_]=>g.inspect(num(1)?)?,["route",_,_,_]=>g.order(num(1)?,Order::Mine(num(2)?,num(3)?))?,["haul",_,good,_,_]=>g.order(num(1)?,Order::Haul(Good::parse(good).ok_or("unknown good")?,num(3)?,num(4)?))?,["idle",_]=>g.order(num(1)?,Order::Idle)?,["unload",_]=>g.unload(num(1)?)?,["build",_]=>g.build(num(1)?)?,["install",_,plant]=>g.install(num(1)?,Plant::parse(plant).ok_or("unknown plant")?)?,["buy",_]=>g.buy(num(1)?)?,["tick",_]=>{let n=num(1)?;if n>10000{return Err("maximum 10000 ticks".into())}for _ in 0..n{g.step()}g.show();},["help"]=>println!("map | auto SHIP HOME | supply SHIP GOOD HOME RESERVE | program SHIP | inspect SECTOR | route SHIP MINE HOME | haul SHIP GOOD FROM TO | idle SHIP | unload SHIP | build SECTOR | install SECTOR PLANT | buy SECTOR | tick N | quit"),[]=>{},_=>return Err("unknown command or arguments; try help".into())}Ok(())}
+fn command(g:&mut Galaxy,p:&[&str])->Result<(),String>{let num=|i:usize|p.get(i).ok_or("missing argument".to_string())?.parse::<usize>().map_err(|_|"invalid number".to_string());match p { ["map"]=>g.show(),["script",_,rest @ ..]=>g.script(num(1)?,&rest.join(" "))?,["auto",_,_]=>g.auto(num(1)?,num(2)?)?,["supply",_,good,_,_]=>g.program(num(1)?,Program::Supply(Good::parse(good).ok_or("unknown good")?,num(3)?,num(4)? as u64))?,["program",_]=>println!("{:?}",g.programs.get(num(1)?).ok_or("unknown ship")?),["inspect",_]=>g.inspect(num(1)?)?,["route",_,_,_]=>g.order(num(1)?,Order::Mine(num(2)?,num(3)?))?,["haul",_,good,_,_]=>g.order(num(1)?,Order::Haul(Good::parse(good).ok_or("unknown good")?,num(3)?,num(4)?))?,["idle",_]=>g.order(num(1)?,Order::Idle)?,["unload",_]=>g.unload(num(1)?)?,["build",_]=>g.build(num(1)?)?,["install",_,plant]=>g.install(num(1)?,Plant::parse(plant).ok_or("unknown plant")?)?,["buy",_]=>g.buy(num(1)?)?,["tick",_]=>{let n=num(1)?;if n>10000{return Err("maximum 10000 ticks".into())}for _ in 0..n{g.step()}g.show();},["help"]=>println!("map | script SHIP INSTRUCTIONS | auto SHIP HOME | supply SHIP GOOD HOME RESERVE | program SHIP | inspect SECTOR | route SHIP MINE HOME | haul SHIP GOOD FROM TO | idle SHIP | unload SHIP | build SECTOR | install SECTOR PLANT | buy SECTOR | tick N | quit"),[]=>{},_=>return Err("unknown command or arguments; try help".into())}Ok(())}
 fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.3-dev | help for commands");g.show();loop{print!("> ");let _=io::stdout().flush();let mut line=String::new();if io::stdin().read_line(&mut line).unwrap_or(0)==0{break}let p:Vec<_>=line.split_whitespace().collect();if p==["quit"]{break}if let Err(e)=command(&mut g,&p){println!("{e}");}}}
 #[cfg(test)]mod tests{use super::*;#[test]fn economy(){let mut g=Galaxy::new();g.order(0,Order::Mine(3,0)).unwrap();for _ in 0..100{g.step()}assert!(g.credits[0]>100);assert!(g.credits[1]>100);assert!(g.sectors[3].ore<1000);}#[test]fn recipe_atomic(){let mut s=[2,0,0,0];assert!(!recipe(&mut s,&[(Good::Ore,2),(Good::Energy,1)],Good::Metal,2));assert_eq!(s,[2,0,0,0]);}#[test]fn ownership(){let mut g=Galaxy::new();assert!(g.order(1,Order::Mine(3,0)).is_err());assert!(g.build(24).is_err());assert!(g.install(24,Plant::Yard).is_err());}#[test]fn yard(){let mut g=Galaxy::new();g.buy(0).unwrap();assert_eq!(g.sectors[0].stock[2],5);assert_eq!(g.credits[0],50);}#[test]fn hauling(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].stock[1]=20;g.sectors[0].plants.clear();g.order(0,Order::Haul(Good::Metal,0,1)).unwrap();for _ in 0..7{g.step()}assert_eq!(g.sectors[1].stock[1],20);}#[test]fn deterministic(){let mut a=Galaxy::new();let mut b=Galaxy::new();for _ in 0..100{a.step();b.step()}assert_eq!(a.credits,b.credits);assert_eq!(format!("{:?}",a.sectors),format!("{:?}",b.sectors));}}
 
@@ -75,4 +90,12 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.3-dev | help for comm
 #[cfg(test)] mod supply_tests {use super::*;
 #[test] fn supplies_owned_colony(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].plants.clear();g.sectors[0].stock[1]=40;g.program(0,Program::Supply(Good::Metal,1,20)).unwrap();for _ in 0..30{g.step()}assert_eq!(g.sectors[1].stock[1],20);assert_eq!(g.sectors[0].stock[1],20);}
 #[test] fn never_steals(){let mut g=Galaxy::new();g.sectors[24].stock[1]=100;g.program(0,Program::Supply(Good::Metal,0,20)).unwrap();g.step();assert!(matches!(g.ships[0].order,Order::Idle));}
+}
+
+#[cfg(test)] mod vm_tests {use super::*;
+#[test] fn bounded_loop(){let mut vm=Script::parse("jump 0").unwrap();assert!(vm.next(&[]).is_none());}
+#[test] fn invalid_jump(){assert!(Script::parse("jump 1").is_err());}
+#[test] fn conditional(){let g=Galaxy::new();let mut vm=Script::parse("ifstock metal 0 10 2;wait;mine 0").unwrap();assert!(matches!(vm.next(&g.sectors),Some(Program::Mine(0))));}
+#[test] fn rejects_foreign_sector(){let mut g=Galaxy::new();assert!(g.script(0,"mine 24").is_err());}
+#[test] fn scripted_mining(){let mut g=Galaxy::new();g.script(0,"mine 0").unwrap();for _ in 0..100{g.step()}assert!(g.sectors[3].ore<1000);}
 }
