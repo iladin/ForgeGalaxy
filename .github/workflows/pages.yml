@@ -64,6 +64,34 @@ jobs:
             await page.locator('#centerMap').click();
             await page.locator('#stars').click({position:{x:100,y:100}});
             await page.screenshot({path:'/tmp/forgegalaxy.png',fullPage:true});
+            const load = async saves => {
+              await page.evaluate(s => { localStorage.clear(); for (const k in s) localStorage.setItem(k, s[k]); }, saves);
+              await page.reload();
+              await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick '));
+            };
+            const stored = key => page.evaluate(k => localStorage.getItem(k), key);
+            const good = await stored('forgegalaxy.save.v2');
+            const old = JSON.stringify(['policy 0 ore 2 20', 'tick 10']);
+            await load({'forgegalaxy.save.v1': old});
+            if (!(await page.locator('#stats').textContent()).startsWith('Tick 10 ·')) throw Error('old save not converted');
+            if (await stored('forgegalaxy.save.v1') !== old || !await stored('forgegalaxy.save.v2')) throw Error('old save conversion mismatch');
+            const cut = good.slice(0, good.length / 2);
+            for (const [key, value] of [['forgegalaxy.save.v2', cut], ['forgegalaxy.save.v1', JSON.stringify(['tick 5', 'buy 24'])]]) {
+              await load({[key]: value});
+              await page.locator('#step').click();
+              if (await stored(key) !== value) throw Error('failed load overwrote ' + key);
+              if (!(await page.locator('#stats').textContent()).startsWith('Tick 1 ·')) throw Error('failed load left a partial game');
+            }
+            await load({});
+            if (!(await page.locator('#alert').textContent()).includes('Next rival raid: tick 400')) throw Error('raid warning missing');
+            const execute = async c => { await page.locator('#cmd').fill(c); await page.locator('#form button').click(); };
+            await execute('tick 399');
+            for (let i = 0; i < 30 && !(await page.locator('#alert').textContent()).includes('S-0 under siege'); i++) await page.locator('#step').click();
+            const siege = await page.locator('#alert').textContent();
+            if (!siege.includes('S-0 under siege')) throw Error('siege warning missing');
+            await page.reload();
+            await page.waitForFunction(() => document.querySelector('#stats').textContent.startsWith('Tick 4'));
+            if (await page.locator('#alert').textContent() !== siege) throw Error('siege not restored');
             if(errors.length) throw Error(errors.join('\n'));
           } finally { await browser.close(); }
           JS
