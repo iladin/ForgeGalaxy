@@ -13,8 +13,13 @@ A dependency-free Rust space empire simulation with industrial logistics and pro
 - `route SHIP MINE HOME`, `haul SHIP GOOD FROM TO`, `unload SHIP`, `idle SHIP`
 - `auto SHIP HOME`: mine nearest eligible deposit.
 - `supply SHIP GOOD HOME RESERVE`: replenish inventory using 20-unit shipments.
+- `policy SECTOR GOOD LOW HIGH`, `policy SECTOR GOOD off`: keep a colony's stock between two levels.
+- `network SHIP`: freighter fills the nearest shortage below a policy's LOW level.
+- `merchant SHIP`: freighter takes the shortage route with the best price spread for its distance, and picks again after every delivery.
 - `program SHIP`: inspect automation and script program counter.
 - `script SHIP INSTRUCTIONS`: assign a semicolon-separated program.
+
+Network and merchant freighters only move stock above the source colony's HIGH level, or above 20 if it has no policy. Hauling does not earn credits; markets do.
 
 Goods: ore, metal, parts, energy. Plants: solar, refinery, assembler, market, yard.
 

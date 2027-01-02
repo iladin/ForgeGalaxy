@@ -46,6 +46,8 @@ jobs:
             await page.locator('#policyHigh').fill('20');
             await page.locator('#policySet').click();
             if (!(await page.locator('#activePolicies').textContent()).includes('Ore: Buy below 2 · Sell above 20')) throw Error('policy display mismatch');
+            await page.locator('[data-cmd="merchant {s}"]').click();
+            if (!(await page.locator('#logisticsFleet').textContent()).includes('#0 · Merchant · Awaiting assignment')) throw Error('merchant enrollment mismatch');
             await page.locator('#presetMine').click();
             await page.locator('#deployProgram').click();
             if ((await page.locator('#programResult').textContent()) !== 'OK') throw Error('program deployment failed');
