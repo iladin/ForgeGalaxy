@@ -1,4 +1,5 @@
 use std::io::{self, Write};
+#[cfg(any(test,target_arch="wasm32"))] mod save;
 const N: usize = 25;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Good { Ore, Metal, Parts, Energy }
@@ -32,12 +33,12 @@ impl Script {
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Formation { Line, Screen, Wedge }
-struct Galaxy { delivered:[u64;4], market_price:u64, commodity_prices:[u64;4], formations:Vec<Formation>, fleets: Vec<Vec<usize>>, scripts: Vec<Option<Script>>, programs: Vec<Option<Program>>, sectors:Vec<Sector>, ships:Vec<Ship>, credits:[u64;2], tick:u64 }
+struct Galaxy { legacy:bool, delivered:[u64;4], market_price:u64, commodity_prices:[u64;4], formations:Vec<Formation>, fleets: Vec<Vec<usize>>, scripts: Vec<Option<Script>>, programs: Vec<Option<Program>>, sectors:Vec<Sector>, ships:Vec<Ship>, credits:[u64;2], tick:u64 }
 fn ship(owner:usize,pos:usize,order:Order)->Ship { Ship{armor:0,weapon:0,class:Class::Freighter,hull:100,shield:20,owner,pos,cargo:None,order,delivering:false} }
 fn move_to(pos:usize,target:usize)->usize {if pos%5<target%5 {pos+1} else if pos%5>target%5 {pos-1} else if pos/5<target/5 {pos+5} else if pos/5>target/5 {pos-5} else {pos}}
 fn recipe(stock:&mut [u64;4], inputs:&[(Good,u64)], output:Good, amount:u64)->bool {if inputs.iter().any(|&(g,n)|stock[g as usize]<n){return false} for &(g,n) in inputs {stock[g as usize]-=n;} stock[output as usize]+=amount;true}
 impl Galaxy {
- fn new()->Self {let mut sectors=(0..N).map(|i|Sector{policies:[None;4],reserve:None,defense:0,ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{delivered:[0;4],market_price:12,commodity_prices:[3,6,12,2],formations:vec![],fleets:vec![],scripts:vec![None;2],programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
+ fn new()->Self {let mut sectors=(0..N).map(|i|Sector{policies:[None;4],reserve:None,defense:0,ore:if i%3==0{1000}else{0},owner:None,stock:[0;4],plants:vec![]}).collect::<Vec<_>>();for (o,p) in [(0,0),(1,24)] {sectors[p].owner=Some(o);sectors[p].plants=vec![Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market,Plant::Yard];sectors[p].stock[Good::Parts as usize]=10;} Self{legacy:false,delivered:[0;4],market_price:12,commodity_prices:[3,6,12,2],formations:vec![],fleets:vec![],scripts:vec![None;2],programs:vec![None;2],sectors,ships:vec![ship(0,0,Order::Idle),ship(1,24,Order::Mine(21,24))],credits:[100,100],tick:0}}
  fn step(&mut self){self.tick+=1;
  self.rival_ai();
  self.autopilot();
@@ -52,7 +53,7 @@ impl Galaxy {
  if available==0 && held==0 && matches!(self.programs[ship_id],Some(Program::Script(_)|Program::Network|Program::Merchant)){s.order=Order::Idle;continue;}
  let target=if s.delivering{to}else{from};
  if s.pos!=target{s.pos=move_to(s.pos,target);continue}
- if s.delivering {if let Some((g,n))=s.cargo.take(){self.sectors[to].stock[g as usize]+=n;if network{self.delivered[g as usize]+=n;}}s.delivering=false; if matches!(self.programs[ship_id],Some(Program::Script(_)|Program::Network|Program::Merchant)){s.order=Order::Idle;}}
+ if s.delivering {if let Some((g,n))=s.cargo.take(){self.sectors[to].stock[g as usize]+=n;if network{self.delivered[g as usize]+=n;}}s.delivering=false; if matches!(self.programs[ship_id],Some(Program::Script(_)|Program::Network))||(!self.legacy&&matches!(self.programs[ship_id],Some(Program::Merchant))){s.order=Order::Idle;}}
  else {let n=available.min(5).min(20-held);if n>0 {if mining{self.sectors[from].ore-=n;}else{self.sectors[from].stock[good as usize]-=n;}s.cargo=Some((good,held+n));}}
  }
  let mut sales=0u64;for s in &mut self.sectors {if let Some(o)=s.owner {for p in [Plant::Solar,Plant::Refinery,Plant::Assembler,Plant::Market] {for _ in 0..s.plants.iter().filter(|&&x|x==p).count(){match p {Plant::Solar=>s.stock[3]+=8.min(200u64.saturating_sub(s.stock[3])),Plant::Refinery=>{recipe(&mut s.stock,&[(Good::Ore,2),(Good::Energy,1)],Good::Metal,2);},Plant::Assembler=>{recipe(&mut s.stock,&[(Good::Metal,2),(Good::Energy,2)],Good::Parts,1);},Plant::Market=>{if s.policies[2].is_none()&&s.stock[2]>s.reserve.unwrap_or(if o==1{8}else{5}){s.stock[2]-=1;self.credits[o]+=self.market_price;sales+=1;}},Plant::Yard=>{}}}}}}self.market_price=if sales==0{(self.market_price+1).min(24)}else if sales>1{self.market_price.saturating_sub(sales-1).max(4)}else{self.market_price};self.automated_market();
@@ -206,11 +207,17 @@ fn main(){let mut g=Galaxy::new();println!("ForgeGalaxy v0.4-dev | help for comm
 mod browser {
  use super::*;
  use std::cell::RefCell;
- thread_local! {static GAME:RefCell<Galaxy>=RefCell::new(Galaxy::new());static INPUT:RefCell<[u8;8192]>=const{RefCell::new([0;8192])};static OUTPUT:RefCell<String>=const{RefCell::new(String::new())};}
+ thread_local! {static GAME:RefCell<Galaxy>=RefCell::new(Galaxy::new());static INPUT:RefCell<[u8;8192]>=const{RefCell::new([0;8192])};static LOAD:RefCell<Vec<u8>>=const{RefCell::new(Vec::new())};static OUTPUT:RefCell<String>=const{RefCell::new(String::new())};}
  #[no_mangle] pub extern "C" fn input_ptr()->*mut u8{INPUT.with(|b|b.borrow_mut().as_mut_ptr())}
  #[no_mangle] pub extern "C" fn output_ptr()->*const u8{OUTPUT.with(|b|b.borrow().as_ptr())}
  #[no_mangle] pub extern "C" fn output_len()->usize{OUTPUT.with(|b|b.borrow().len())}
  #[no_mangle] pub extern "C" fn run_command(len:usize){let result=INPUT.with(|b|{let b=b.borrow();let line=std::str::from_utf8(&b[..len.min(8192)]).unwrap_or("");GAME.with(|g|command(&mut g.borrow_mut(),&line.split_whitespace().collect::<Vec<_>>()))});OUTPUT.with(|b|*b.borrow_mut()=result.err().unwrap_or_else(||"OK".into()));}
+ // Version 1 saves are command lists, replayed under the rules they were recorded with (legacy=1).
+ #[no_mangle] pub extern "C" fn new_game(legacy:u32){GAME.with(|g|{let mut n=Galaxy::new();n.legacy=legacy!=0;*g.borrow_mut()=n;});}
+ #[no_mangle] pub extern "C" fn finish_replay(){GAME.with(|g|g.borrow_mut().legacy=false);}
+ #[no_mangle] pub extern "C" fn save_game(){GAME.with(|g|OUTPUT.with(|b|*b.borrow_mut()=save::write(&g.borrow())));}
+ #[no_mangle] pub extern "C" fn load_ptr(len:usize)->*mut u8{LOAD.with(|b|{let mut b=b.borrow_mut();b.clear();b.resize(len,0);b.as_mut_ptr()})}
+ #[no_mangle] pub extern "C" fn load_game(){let result=LOAD.with(|b|std::str::from_utf8(&b.borrow()).map_err(|_|"save is not text".to_string()).and_then(save::read));let message=match result{Ok(n)=>{GAME.with(|g|*g.borrow_mut()=n);"OK".into()},Err(e)=>e};OUTPUT.with(|b|*b.borrow_mut()=message);}
  #[no_mangle] pub extern "C" fn state(){GAME.with(|g|{let g=g.borrow();let sectors=g.sectors.iter().map(|s|format!("[{},{},{},{},{},{},{}]",s.owner.map_or(-1,|o|o as i32),s.ore,s.defense,s.stock[0],s.stock[1],s.stock[2],s.stock[3])).collect::<Vec<_>>().join(",");let local_prices=(0..g.sectors.len()).map(|p|format!("{:?}",[Good::Ore,Good::Metal,Good::Parts,Good::Energy].map(|good|g.local_price(p,good)))).collect::<Vec<_>>().join(",");let policies=g.sectors.iter().map(|s|format!("[{}]",s.policies.iter().map(|p|p.map_or("null".to_string(),|(lo,hi)|format!("[{lo},{hi}]"))).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",");let logistics=g.ships.iter().enumerate().filter(|(i,s)|s.owner==0&&s.hull>0&&matches!(g.programs[*i],Some(Program::Network|Program::Merchant))).map(|(i,s)|{let route=match s.order{Order::Haul(g,f,t)=>format!("[{},{},{}]",g as usize,f,t),_=>"null".into()};format!("[{i},{route},{},{}]",s.cargo.map_or(0,|(_,n)|n),matches!(g.programs[i],Some(Program::Merchant)))}).collect::<Vec<_>>().join(",");let ships=g.ships.iter().enumerate().map(|(i,s)|format!("[{},{},{},{},{},\"{:?}\",\"{:?}\"]",i,s.owner,s.pos,s.hull,s.shield,s.class,s.order)).collect::<Vec<_>>().join(",");OUTPUT.with(|b|*b.borrow_mut()=format!("{{\"tick\":{},\"credits\":{},\"rival\":{},\"price\":{},\"prices\":[{},{},{},{}],\"delivered\":{:?},\"logistics\":[{}],\"local_prices\":[{}],\"policies\":[{}],\"sectors\":[{}],\"ships\":[{}]}}",g.tick,g.credits[0],g.credits[1],g.market_price,g.commodity_prices[0],g.commodity_prices[1],g.market_price,g.commodity_prices[3],g.delivered,logistics,local_prices,policies,sectors,ships));});}
 }
 
@@ -238,4 +245,5 @@ mod browser {
 
 #[cfg(test)] mod merchant_tests {use super::*;#[test] fn merchant_selects_positive_spread(){let mut g=Galaxy::new();g.build(1).unwrap();g.sectors[0].stock[1]=30;g.sectors[0].policies[1]=Some((10,20));g.sectors[1].policies[1]=Some((10,20));command(&mut g,&["merchant","0"]).unwrap();g.dispatch_network();assert!(matches!(g.ships[0].order,Order::Haul(Good::Metal,0,1)));}
 #[test] fn merchant_reassigns_after_each_delivery(){let mut g=Galaxy::new();g.credits[0]=200;g.build(1).unwrap();g.build(5).unwrap();for s in &mut g.sectors{s.plants.clear();}g.sectors[0].stock[1]=60;for p in ["0","1","5"]{command(&mut g,&["policy",p,"metal","10","20"]).unwrap();}command(&mut g,&["merchant","0"]).unwrap();for _ in 0..40{g.step();}assert_eq!([0,1,5].map(|p|g.sectors[p].stock[1]),[20,20,20]);assert_eq!(g.delivered,[0,40,0,0]);assert!(matches!(g.ships[0].order,Order::Idle));}
-#[test] fn merchant_requires_own_freighter(){let mut g=Galaxy::new();assert!(command(&mut g,&["merchant","1"]).is_err());assert!(command(&mut g,&["merchant","9"]).is_err());g.buy_class(0,Class::Fighter).unwrap();assert!(command(&mut g,&["merchant","2"]).is_err());}}
+#[test] fn merchant_requires_own_freighter(){let mut g=Galaxy::new();assert!(command(&mut g,&["merchant","1"]).is_err());assert!(command(&mut g,&["merchant","9"]).is_err());g.buy_class(0,Class::Fighter).unwrap();assert!(command(&mut g,&["merchant","2"]).is_err());}
+#[test] fn version_1_replay_keeps_old_routing(){let mut g=Galaxy::new();g.legacy=true;g.credits[0]=200;g.build(1).unwrap();g.build(5).unwrap();for s in &mut g.sectors{s.plants.clear();}g.sectors[0].stock[1]=60;for p in ["0","1","5"]{command(&mut g,&["policy",p,"metal","10","20"]).unwrap();}command(&mut g,&["merchant","0"]).unwrap();for _ in 0..40{g.step();}assert_eq!(g.delivered,[0,60,0,0]);}}
