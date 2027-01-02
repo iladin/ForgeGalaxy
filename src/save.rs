@@ -53,6 +53,9 @@ pub fn write(g: &Galaxy) -> String {
         let plants = s.plants.iter().map(|p| format!(" {}", name(&PLANTS, *p))).collect::<String>();
         out.push(format!("sector {} {} {} {} {} {policies}{plants}", s.owner.map_or("-".into(), |o| o.to_string()), s.ore, s.defense, s.reserve.map_or("-".into(), |r| r.to_string()), join(&s.stock)));
     }
+    for (id, s) in g.sectors.iter().enumerate().filter(|(_, s)| s.siege > 0) {
+        out.push(format!("siege {id} {}", s.siege));
+    }
     for (id, s) in g.ships.iter().enumerate() {
         let cargo = s.cargo.map_or("-".into(), |(c, n)| format!("{}:{n}", GOODS[c as usize]));
         let order = match s.order {
@@ -112,6 +115,10 @@ pub fn read(text: &str) -> Result<Galaxy, String> {
                 g.delivered = [n[8], n[9], n[10], n[11]];
             }
             "sector" if p.len() >= 13 => g.sectors.push(read_sector(&p)?),
+            "siege" if p.len() == 3 => {
+                let id = index(p[1], g.sectors.len())?;
+                g.sectors[id].siege = number(p[2])?;
+            }
             "ship" if p.len() == 12 => {
                 let (ship, program) = read_ship(&p, g.ships.len(), ships)?;
                 g.ships.push(ship);
@@ -152,6 +159,7 @@ fn read_sector(p: &[&str]) -> Result<Sector, String> {
     }
     Ok(Sector {
         owner: optional(p[1], |t| index(t, 2))?,
+        siege: 0,
         ore: number(p[2])?,
         defense: number(p[3])?,
         reserve: optional(p[4], number)?,
